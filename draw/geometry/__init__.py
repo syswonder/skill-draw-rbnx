@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Vendored draw geometry (image binarization + trajectory planning).
 
-Copied from SDK/robonix_sdk/{image,trajectory}.py so the draw skill runs
-standalone, independent of the robot repository SDK.
+Vendored image and trajectory helpers (image.py, trajectory.py) plus the
+deployment plotter.yaml reader, so the draw skill runs standalone without a
+shared SDK.
 """

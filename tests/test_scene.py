@@ -11,7 +11,7 @@ from draw.generate import GenerateError, GenerateOptions
 from draw.plan import PlanError, Workspace, validate_waypoints
 from draw.scene import scene_to_waypoints
 
-WS = Workspace(x_max=20.0, y_max=10.0)
+WS = Workspace(x_max=20.0, y_max=10.0, z_up=-46.0, z_down=-50.0)
 
 
 def _opts(**overrides) -> GenerateOptions:
@@ -90,7 +90,7 @@ def test_workspace_origin_and_offset_shift_the_scene():
     plan = scene_to_waypoints(
         json.dumps(_scene()),
         _opts(),
-        Workspace(x_min=10.0, x_max=40.0, y_min=20.0, y_max=40.0),
+        Workspace(x_min=10.0, x_max=40.0, y_min=20.0, y_max=40.0, z_up=-46.0, z_down=-50.0),
         offset=(2.0, 3.0),
     )
     assert plan.points[0] == (13.0, 24.0, WS.z_up)

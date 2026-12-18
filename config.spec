@@ -5,33 +5,34 @@
 # fields override these values; fields left at 0 / negative fall back to
 # config as documented in each .srv.
 #
-# Everything is millimetres, matching the SDK and the PLC. Text writing lives
+# Everything is millimetres, matching the PLC. Text writing lives
 # in a separate package (skill-write_text-rbnx) and has its own config.
 
 config:
-  # Workspace geometry (drawable area + pen heights) is authoritative in the
-  # plotter primitive and is read from its `geometry` contract on activation.
-  # It is NOT configured here; a `workspace:` mapping in config is only a
-  # fallback used when that contract is unreachable (the skill logs an error).
+  # Workspace geometry (drawable area + pen heights) is read on activation
+  # from the deployment repository's config/plotter.yaml (template:
+  # config/plotter.example.yaml, also shipped in this repo). It is NOT
+  # configured here; an optional `workspace:` mapping in config is only a
+  # fallback used when that file is missing or malformed (the skill logs an
+  # error) and accepts keys:
+  #   x_min, x_max, y_min, y_max, z_up, z_down  (all floats, default 0.0)
 
-  # ── motion profile ─────────────────────────────────────────────────
-  # Speed, acceleration, deceleration, and jerk are NOT skill config:
-  # they are global PLC parameters owned by the plotter primitive. Set
-  # them with the primitive's plotter_set_params MCP tool (or
-  # robonix/primitive/plotter/set_params) before drawing. This skill only
-  # sends waypoints, so a user-selected profile survives every job.
+  # ── motion ─────────────────────────────────────────────────────────
+  # The hdu_cass_plc primitive has no speed parameter: motion speed and
+  # acceleration are PLC-side constants. This skill only sends one MCS
+  # `move` per waypoint, blocking until PLC ACK.
   #
-  # Pen heights below (workspace.z_up/z_down) are planning geometry: the
-  # skill encodes them into each waypoint's z, because the PLC uses the
-  # per-point z rather than its own configured pen heights.
+  # Pen heights (z_up/z_down) are planning geometry: they come from
+  # config/plotter.yaml (never from a per-call workspace) and are encoded into
+  # each waypoint's z.
 
   # bool, default: false. If true, run the primitive home routine after
-  # every successful image or scene. The per-call auto_home flag
-  # ORs with this.
+  # every successful image, scene, or prompt draw. The per-call auto_home
+  # flag ORs with this.
   auto_home: false
 
   # bool, default: true. If true, scene/image/prompt run the
-  # primitive HOME routine before sending a trajectory. plotter_home remains
+  # primitive HOME routine before sending a trajectory. home remains
   # a separate MCP tool: a planner that already homed should pass
   # skip_home=true so the routine is not repeated. auto_home above still
   # runs after a successful draw.
@@ -41,7 +42,8 @@ config:
   # image and list_images read only these directories; render_preview
   # writes normal output only to output_dir. Relative paths are resolved
   # against ROBONIX_WORKSPACE when set, otherwise the deployment root (the
-  # directory containing packages/). The default is <deployment>/images.
+  # directory containing robonix_manifest*.yaml, else the package root for a
+  # standalone checkout). The default is <base>/images.
   image_dir: images
 
   # Empty means "same as image_dir". output_dir is always readable, so a
@@ -145,8 +147,8 @@ config:
   # Used by render_preview (debug=true) and by scene when parsing a
   # scene (scene size limits and the default canvas).
   # Default canvas when the JSON scene omits width_mm/height_mm. 0 means
-  # "use the drawable area reported by the plotter primitive". Any positive
-  # value must fit inside the primitive's drawable area.
+  # "use the drawable area from config/plotter.yaml". Any positive
+  # value must fit inside the drawable area from config/plotter.yaml.
   generate_default_width_mm: 0.0
   generate_default_height_mm: 0.0
 
@@ -185,7 +187,8 @@ config:
   # when debug=true unless skip_preview=true.
   max_points: 50000
 
-  # float seconds, default: 600.0. Budget for the whole trajectory and
-  # homing gRPC calls. The primitive estimates per-point timeouts on top
-  # of this; a single job is still bounded by the PLC ACK.
+  # float seconds, default: 600.0. Timeout applied to each move RPC and to
+  # the home RPC; a job with N waypoints can take up to N × this value (the
+  # primitive also has its own per-move ACK timeout). The key name is retained
+  # for compatibility with existing deployment manifests.
   trajectory_timeout_s: 600.0

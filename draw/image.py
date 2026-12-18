@@ -30,7 +30,7 @@ paper's bottom edge), so without ``flip_y`` the drawing is vertically
 mirrored relative to the PNG as displayed. Pass ``flip_y=True`` for the
 screen orientation. All modes use the same placement and flip rules.
 
-Requires numpy + Pillow (see ``requirements.txt``).
+Requires numpy + Pillow (declared in the package pyproject.toml).
 """
 from __future__ import annotations
 
@@ -270,11 +270,10 @@ def image_to_waypoints_ex(
     if float(simplify_px) < 0.0:
         raise ImageError("simplify_px must be >= 0")
 
-    # Mirror in place. The SDK mirrors by negating the final world
-    # coordinate; pre-negating the offset and then letting the SDK apply
-    # the flip keeps the result inside the same bounding box instead of
-    # moving it to negative coordinates. The flip flags must be passed
-    # through, otherwise only the offset would be negated.
+    # Mirror in place. The vendored tracer mirrors by negating the final
+    # world coordinate; pre-negating the offset and then passing the flip
+    # flags to the tracer keeps the result inside the same bounding box
+    # instead of moving it to negative coordinates.
     draw_w_mm = width_px * pixel_to_mm
     draw_h_mm = height_px * pixel_to_mm
     if flip_x:

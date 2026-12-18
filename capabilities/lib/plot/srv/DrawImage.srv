@@ -1,10 +1,10 @@
-# Draw a PNG image with the plotter pen.
+# Trace and draw an image (PNG/JPEG/BMP/WebP) with the plotter pen.
 #
 # The file must resolve inside the configured image_dir or output_dir.
 # Paths outside those roots, unsupported suffixes, and missing files are
 # rejected before any image processing.
 #
-# Pipeline (SDK/robonix_sdk/{image,trajectory}.py):
+# Pipeline (vendored draw/geometry/{image,trajectory}.py):
 #   grayscale -> Otsu threshold (or `threshold`) -> marching-squares
 #   outlines -> Douglas-Peucker (simplify_px) -> pen-up/down waypoints.
 #
@@ -33,9 +33,9 @@
 #               weak edges connected to strong ones (hysteresis), then
 #               skeletonise. Best for photos and grey artwork; threshold
 #               is not used in this mode, invert still selects polarity.
-#   "" / "auto" use the skill config; auto picks "skeleton" for PNGs made
-#               by render_preview (they carry Robonix metadata) and
-#               "outline" otherwise.
+#   ""          use the skill config value (config.trace).
+#   "auto"      "skeleton" when PNG metadata orientation is "screen",
+#               otherwise "outline"; never selects "lineart".
 #   lineart sigma/detail, spur length and minimum contour length come from
 #   the skill config (trace_lineart_sigma, trace_lineart_detail,
 #   trace_spur_px, trace_min_length_mm). Fragments whose endpoints are
@@ -56,14 +56,13 @@
 # skill config. fill <= 0 and margin_mm < 0 use the skill config.
 # margin_mm/fill apply only to automatic fitting.
 #
-# Leave workspace.x_max <= workspace.x_min (the default) to use the
-# configured workspace. When supplied, workspace.z_up <= z_down falls
-# back to the configured pen heights.
+# Leave workspace.x_max <= workspace.x_min (the default) or workspace.y_max
+# <= workspace.y_min to use the configured workspace. When supplied, only its
+# x/y rectangle is used; pen heights always come from config/plotter.yaml.
 #
-# The global motion profile (velocity/acceleration/deceleration/jerk,
-# pen heights) is owned by the plotter primitive and is not a parameter
-# here: change it with plotter_set_params. This tool never calls
-# SET_PARAM, so user-selected values persist across draws.
+# Pen heights come from config/plotter.yaml; the hdu_cass_plc primitive
+# has no velocity/acceleration parameter (PLC-side constants). This tool
+# only sends one MCS move per waypoint.
 string  image_path
 string  orientation
 string  trace
@@ -83,6 +82,8 @@ bool    dry_run
 bool    auto_home
 # The pilot already homed before this call; do not repeat HOME.
 bool    skip_home
+# Only the x/y rectangle can be overridden; z heights are ignored
+# (pen heights always come from config/plotter.yaml).
 plot/Workspace workspace
 ---
 bool    success

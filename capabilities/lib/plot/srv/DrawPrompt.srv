@@ -19,7 +19,8 @@
 # scene instead of retrying the same prompt.
 #
 # The prompt is sent verbatim plus imagegen_prompt_suffix when configured.
-# Global motion parameters and pen heights remain owned by the primitive.
+# Pen heights come from config/plotter.yaml; the hdu_cass_plc
+# primitive has no speed parameter.
 string  prompt
 # Output PNG name inside output_dir. Empty -> timestamped name.
 string  output_name
@@ -40,6 +41,8 @@ bool    dry_run
 bool    auto_home
 # The pilot already homed before this call; do not repeat HOME.
 bool    skip_home
+# Only the x/y rectangle can be overridden; z heights are ignored
+# (pen heights always come from config/plotter.yaml).
 plot/Workspace workspace
 ---
 bool    success

@@ -3,7 +3,6 @@
 
 Owns ``robonix/skill/draw/*``:
 
-  * ``driver``         shared lifecycle contract.
   * ``config``         read-only policy flags (debug, imagegen_ready,
                        preview name, home_before_draw) for the planner.
   * ``render_preview`` declarative JSON scene -> PNG preview in
@@ -16,9 +15,11 @@ Owns ``robonix/skill/draw/*``:
   * ``image``     PNG from ``image_dir``/``output_dir`` -> waypoints.
   * ``list_images``    discover drawable files without guessing paths.
 
-Homing and global motion parameters are exposed by the plotter primitive
-(``robonix/primitive/plotter/{home,set_params}``), not by this skill: an
-LLM/user changes them directly, so drawing never overwrites them.
+Lifecycle uses the framework-provided shared ``robonix/lifecycle/driver``.
+Power control, homing, and diagnostics are exposed by the hdu_cass_plc
+primitive (``robonix/primitive/hdu_cass_plc/{get_state,move,home,power_on,power_off}``),
+not by this skill. The primitive has no speed/motion parameter; this skill
+only sends one MCS ``move`` per waypoint.
 
 Text writing lives in the separate ``skill-write_text-rbnx`` package. This
 skill never executes model-written Python: preview rendering is a fixed
@@ -29,10 +30,10 @@ The vendored geometry package (``draw/geometry/{image,trajectory}.py``)
 does the outline tracing and paper fitting. This module orchestrates the
 primitive over gRPC; it never touches the PLC or the TCP protocol.
 
-Coordinate conventions come from the plotter primitive: millimetres, paper
-origin at the lower-left corner, +X right, +Y up. The drawable area and
-pen heights are read from ``robonix/primitive/plotter/geometry`` once on
-activation (falling back to the configured workspace).
+Coordinate conventions: millimetres, paper origin at the lower-left corner,
++X right, +Y up. The drawable area and pen heights are read from the
+deployment's ``config/plotter.yaml`` once on activation (falling back to the
+configured workspace).
 """
 from __future__ import annotations
 
@@ -81,6 +82,7 @@ from .plan import (  # noqa: E402
     PlanError,
     Workspace,
     describe_plan,
+    resolve_workspace,
     validate_waypoints,
 )
 from .primitive_client import (  # noqa: E402
@@ -107,7 +109,7 @@ class SkillConfig:
     auto_home: bool
     #: When true, scene/image/prompt run the primitive HOME
     #: routine before sending a trajectory. Planners that already called
-    #: plotter_home pass skip_home=true to avoid repeating it.
+    #: home pass skip_home=true to avoid repeating it.
     home_before_draw: bool
     #: When true, render_preview is enabled and writes PNG previews to
     #: output_dir. When false, render_preview returns an error and callers
@@ -219,10 +221,10 @@ def _parse_config(cfg: dict) -> SkillConfig:
         raise ValueError(
             f"workspace must be a mapping, got {type(raw_workspace).__name__}"
         )
-    # The workspace geometry (drawable area + pen heights) is authoritative
-    # in the plotter primitive and is fetched on activate. Config values are
+    # The workspace geometry (drawable area + pen heights) is read on
+    # activate from the deployment's config/plotter.yaml. Config values are
     # neutral placeholders (all-zero) and are NOT validated here; the real
-    # geometry replaces them once the primitive is reachable.
+    # geometry replaces them once config/plotter.yaml is loaded.
     workspace = Workspace(
         x_min=_num(raw_workspace, "x_min", 0.0),
         x_max=_num(raw_workspace, "x_max", 0.0),
@@ -359,7 +361,7 @@ def _home_before_motion(client: PrimitiveClient, config: SkillConfig) -> None:
     """Run HOME before a trajectory unless the policy disables it.
 
     Raises ``PrimitiveCallError`` when homing fails so the caller aborts
-    before moving. Planners that already called ``plotter_home`` set
+    before moving. Planners that already called ``home`` set
     ``skip_home`` on the draw request and never reach this helper.
     """
     if not config.home_before_draw:
@@ -423,26 +425,9 @@ def _generate_options(
 
 
 def _workspace_from_request(req, fallback: Workspace) -> Workspace:
-    raw = getattr(req, "workspace", None)
-    if raw is None:
-        return fallback
-    x_min = float(raw.x_min)
-    x_max = float(raw.x_max)
-    y_min = float(raw.y_min)
-    y_max = float(raw.y_max)
-    # Default (all-zero) or malformed rectangles mean "use config".
-    if x_max <= x_min or y_max <= y_min:
-        return fallback
-    z_up = float(raw.z_up)
-    z_down = float(raw.z_down)
-    if z_up <= z_down:
-        z_up, z_down = fallback.z_up, fallback.z_down
-    workspace = Workspace(
-        x_min=x_min, x_max=x_max, y_min=y_min, y_max=y_max,
-        z_up=z_up, z_down=z_down,
-    )
-    workspace.validate()
-    return workspace
+    # Only the x/y rectangle can be overridden per call; pen heights always
+    # come from config/plotter.yaml (fallback). See resolve_workspace().
+    return resolve_workspace(getattr(req, "workspace", None), fallback)
 
 
 def _orientation(req, hints) -> bool:
@@ -457,9 +442,9 @@ def _orientation(req, hints) -> bool:
 def _trace_mode(req, config: SkillConfig, hints) -> str:
     """Resolve ``trace`` to outline/skeleton/lineart.
 
-    ``auto`` uses ``skeleton`` for PNGs produced by render_preview (they
-    carry Robonix metadata, so they are known line art) and ``outline``
-    for third-party images, preserving the previous default.
+    An empty request trace uses ``config.trace``. ``auto`` (explicit or from
+    config) uses ``skeleton`` when the PNG metadata orientation is
+    ``"screen"``, otherwise ``outline``; it never selects ``lineart``.
     """
     raw = str(getattr(req, "trace", "") or "").strip().lower()
     if not raw:
@@ -606,11 +591,11 @@ def config(req: Config_Request) -> Config_Response:
     Planning rules:
 
     1. Structured/geometric request (explicit shapes, coordinates or JSON):
-       plotter_home -> render_preview (only when debug=true) -> scene.
-       Pass skip_home=true to scene after plotter_home, and
+       home -> render_preview (only when debug=true) -> scene.
+       Pass skip_home=true to scene after home, and
        skip_preview=true when render_preview was just called.
     2. Free-form/illustrative request with imagegen_ready=true:
-       plotter_home -> prompt (skip_home=true). If prompt fails,
+       home -> prompt (skip_home=true). If prompt fails,
        author a simple declarative scene and continue with rule 1.
     3. Preview failures never block drawing.
 
@@ -679,9 +664,10 @@ def render_preview(req: GenerateImage_Request) -> GenerateImage_Response:
                   {"type": "rect", "x": 10, "y": 10, "w": 40, "h": 20}]}
 
     Supported shapes: line, polyline/path, polygon, rect, circle, ellipse,
-    arc. Each stroke/shape may set width_mm and closed. Strokes are drawn
-    first, then shapes, in list order. Only line art: no fills, colours, or
-    text. The renderer honours width_mm, antialiasing and supersampling. The
+    arc. Strokes and polyline/path may set width_mm and closed; polygon,
+    rect, circle and ellipse are inherently closed, while line and arc are
+    open. Strokes are drawn first, then shapes, in list order. Only line
+    art: no fills, colours, or text. The renderer honours width_mm, antialiasing and supersampling. The
     PNG is a visual artifact only; scene plots the same geometry as
     vectors and optionally renders this same preview when debug=true.
 
@@ -750,22 +736,26 @@ def render_preview(req: GenerateImage_Request) -> GenerateImage_Response:
 
 @draw.mcp("robonix/skill/draw/image")
 def draw_image(req: DrawImage_Request) -> DrawImage_Response:
-    """Draw a PNG image with the XYZ pen plotter.
+    """Trace and draw an image (PNG/JPEG/BMP/WebP) with the XYZ pen plotter.
 
     The image must be inside the configured image_dir (or output_dir).
     Use list_images first when the user refers to an existing file; never
     invent a path outside those directories. Ink is dark by default;
-    invert=true handles light ink on a dark background.
+    invert=true handles light ink on a dark background. A supplied
+    workspace overrides only the drawable x/y rectangle; pen heights always
+    come from config/plotter.yaml.
 
     trace selects the pen path strategy:
-      'outline'  (SDK) trace the ink boundary. Correct for silhouettes and
-                 filled shapes, but a line becomes two parallel sides.
-      'skeleton' thin the ink to a centreline and trace that. Best for
-                 line art: one pen stroke per drawn line.
+      'outline'  trace the ink boundary with marching squares. Correct for
+                 silhouettes and filled shapes, but a line becomes two
+                 parallel sides.
+      'skeleton' thin the ink to a centreline (Zhang-Suen) and trace that.
+                 Best for line art: one pen stroke per drawn line.
       'lineart'  extract edges with a difference-of-Gaussians filter, then
                  skeletonise. Best for photos and grey artwork.
-      '' / 'auto' use the skill config; auto selects skeleton for PNGs
-                 produced by render_preview and outline otherwise.
+      ''         use the skill config (config.trace).
+      'auto'     skeleton when PNG metadata orientation is 'screen',
+                 otherwise outline; never selects lineart.
 
     orientation='auto' (default) honours Robonix metadata embedded by
     render_preview: such images are drawn upright and at their stored
@@ -782,8 +772,8 @@ def draw_image(req: DrawImage_Request) -> DrawImage_Response:
     parameter: rotate the image file beforehand. dry_run=true previews
     the waypoint count without moving the machine.
 
-    Before the trajectory this tool runs the primitive HOME routine unless
-    skip_home=true (set it when plotter_home was already called); after a
+    Before the move sequence this tool runs the primitive HOME routine
+    unless skip_home=true (set it when home was already called); after a
     successful draw auto_home runs HOME again.
     """
     started = time.monotonic()
@@ -948,25 +938,29 @@ def scene(req: DrawScene_Request) -> DrawScene_Response:
     Use this as the primary plotting tool. The JSON format is identical to
     render_preview: millimetres on a canvas whose origin is the lower-left
     corner (+X right, +Y up). Supported shapes are line, polyline/path,
-    polygon, rect, circle, ellipse and arc; each stroke/shape may set
-    width_mm and closed. Fills, colours and text are not supported (use
-    the separate text skill for text).
+    polygon, rect, circle, ellipse and arc. Strokes and polyline/path may
+    set width_mm and closed; polygon, rect, circle and ellipse are
+    inherently closed, while line and arc are open. Fills, colours and text
+    are not supported (use the separate text skill for text).
 
     Every stroke becomes exactly one pen-down polyline. Unlike
     render_preview followed by image, the plotted geometry is never
     rasterised and the ink is never contour-traced, so a line is drawn once
-    (not as two parallel outline sides) and circles/arcs stay smooth.
-    width_mm is ignored for plotting: the physical pen tip defines line
-    width. The optional debug preview is only an artifact; it never feeds
-    the trajectory.
+    (not as two parallel outline sides). Shapes are sampled polylines:
+    circles use 128 points and arcs roughly 5-degree steps (up to 256
+    segments). width_mm is ignored for plotting: the physical pen tip
+    defines line width. The optional debug preview is only an artifact; it
+    never feeds the move sequence. A supplied workspace overrides only the
+    drawable x/y rectangle; pen heights always come from config/plotter.yaml.
 
     The canvas origin maps to the workspace origin plus offset_x/offset_y.
-    width_mm/height_mm default to the config and must fit the workspace;
-    every point is validated before any motion, so an invalid scene or a
-    plan over max_points returns success=false without moving the machine.
+    width_mm/height_mm default to the effective workspace size and must fit
+    the workspace; every point is validated before any motion, so an
+    invalid scene or a plan over max_points returns success=false without
+    moving the machine.
 
-    Before the trajectory this tool runs the primitive HOME routine unless
-    skip_home=true (set it when plotter_home was already called). After a
+    Before the move sequence this tool runs the primitive HOME routine
+    unless skip_home=true (set it when home was already called). After a
     successful draw auto_home returns home.
 
     When debug=true, the same scene is also rendered to
@@ -1114,9 +1108,10 @@ def prompt(req: DrawPrompt_Request) -> DrawPrompt_Response:
     does not move the machine. ``output_name`` is sanitised to one .png file
     inside ``output_dir``; ``overwrite=true`` replaces an existing file.
 
-    Before the trajectory, HOME runs unless skip_home=true (set it when
-    plotter_home was already called); auto_home runs after a successful
-    draw.
+    Before the move sequence, HOME runs unless skip_home=true (set it when
+    home was already called); auto_home runs after a successful draw. A
+    supplied workspace overrides only the drawable x/y rectangle; pen
+    heights always come from config/plotter.yaml.
     """
     started = time.monotonic()
     prompt = str(req.prompt or "").strip()
@@ -1324,7 +1319,7 @@ def init(cfg: dict):
 
 @draw.on_activate
 def activate():
-    """INACTIVE -> ACTIVE. Resolve the plotter primitive endpoints."""
+    """INACTIVE -> ACTIVE. Resolve the hdu_cass_plc primitive endpoints."""
     config = _state["config"]
     if config is None:
         return Err("skill was not initialized")
@@ -1362,7 +1357,7 @@ def activate():
             generate_default_height_mm=geo.y_max - geo.y_min,
         )
         log.info(
-            "geometry from primitive: x_max=%.1f y_max=%.1f z_up=%.2f z_down=%.2f",
+            "geometry from config/plotter.yaml: x_max=%.1f y_max=%.1f z_up=%.2f z_down=%.2f",
             geo.x_max, geo.y_max, geo.z_up, geo.z_down,
         )
     except Exception as exc:  # noqa: BLE001 - activation must never raise
@@ -1381,8 +1376,8 @@ def activate():
             )
     _state["active"] = True
     log.info(
-        "activated: trajectory=%s home=%s",
-        bindings["trajectory"].endpoint,
+        "activated: move=%s home=%s",
+        bindings["move"].endpoint,
         bindings["home"].endpoint,
     )
     return Ok()

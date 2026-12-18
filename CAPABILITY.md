@@ -5,7 +5,7 @@ description: Drawing skill — plot declarative JSON scenes directly, generate i
 # Draw skill
 
 Turns declarative scenes and raster images into waypoints and executes them
-through the plotter primitive. It never executes model-written Python.
+through the hdu_cass_plc primitive. It never executes model-written Python.
 
 ## MCP tools
 
@@ -19,12 +19,12 @@ path; it never moves the machine and writes no files.
 - `imagegen_ready`: `prompt` is enabled and has a base URL and
   model. `imagegen_enabled=true` alone is not enough.
 - `home_before_draw`: draw tools run the primitive HOME routine before the
-  trajectory.
+  move sequence.
 - `preview_name` is fixed to `last_preview.png`.
 
 Planning rules: structured/geometric requests use
-`plotter_home → render_preview (debug only) → scene`; free-form requests
-with `imagegen_ready=true` use `plotter_home → prompt`, falling back to
+`home → render_preview (debug only) → scene`; free-form requests
+with `imagegen_ready=true` use `home → prompt`, falling back to
 `scene` on failure. Pass `skip_home=true` / `skip_preview=true` when a
 step was already performed so the skill does not repeat it.
 
@@ -33,23 +33,28 @@ step was already performed so the skill does not repeat it.
 Primary tool for drawing a declarative scene. Convert the JSON scene
 straight into pen-down polylines and plot it.
 
-- `spec` (string, required): JSON object with `width_mm`, `height_mm`, and
-  `strokes` and/or `shapes`. Supported shapes: `line`, `polyline`, `polygon`,
-  `rect`, `circle`, `ellipse`, `arc`. Coordinates are millimetres relative to
-  the canvas, origin at the lower-left, +Y up.
+- `spec` (string, required): JSON object with `strokes` and/or `shapes`;
+  optional `width_mm` and `height_mm` default to the effective workspace size.
+  Supported shapes: `line`, `polyline`, `polygon`, `rect`, `circle`, `ellipse`,
+  `arc`. Coordinates are millimetres relative to the canvas, origin at the
+  lower-left, +Y up.
 - The scene is not rasterised and no ink outline is traced: every stroke
-  is drawn exactly once, and circles/arcs keep their requested geometry.
-  `width_mm` is ignored for plotting because the pen tip defines line width.
+  is drawn exactly once (not as two parallel outline sides). Shapes are
+  sampled polylines: circles use 128 points and arcs roughly 5-degree steps
+  (up to 256 segments). Strokes and `polyline`/`path` accept `closed`;
+  `polygon`/`rect`/`circle`/`ellipse` are inherently closed and `line`/`arc`
+  are open. `width_mm` is ignored for plotting because the pen tip defines
+  line width.
 - `offset_x` / `offset_y` translate the canvas origin inside the workspace.
 - `dry_run=true` returns the stroke/waypoint counts and bounding box without
   moving; `auto_home=true` homes after a successful draw.
-- The primitive HOME routine runs before the trajectory unless
+- The primitive HOME routine runs before the move sequence unless
   `skip_home=true`; after a successful draw `auto_home` homes again.
 - With `debug=true`, the same scene is rendered to
   `output_dir/last_preview.png` before moving unless `skip_preview=true`.
   Preview failures are warnings and never block drawing. `dry_run=true`
   never homes and never writes a preview.
-- `workspace` can override the configured rectangle and pen heights per call.
+- `workspace` can override the configured x/y rectangle per call; pen heights always come from `config/plotter.yaml`.
 
 ### `prompt`
 
@@ -67,15 +72,16 @@ exact geometry, coordinates, or JSON.
   or misconfigured it returns `success=false` without a network request.
 - `trace` defaults to `lineart`; `skeleton` and `outline` can be requested
   explicitly.
-- Generated PNGs are tagged screen-upright (the same metadata
-  `render_preview` writes), so the tool draws them upright by default.
+- Generated PNGs are tagged only with `robonix_orientation=screen` (no
+  stored millimetre scale/offset metadata), so the tool draws them upright
+  by default; a later `image` call with `scale=0` auto-fits them to the paper.
   Pass `flip=true` to draw the raw raster direction (vertically mirrored).
 - `dry_run=true` still generates the PNG and plans waypoints but does not
   move the machine. `output_name` is sanitised to one `.png` file inside
   `output_dir`; `overwrite=true` replaces an existing file.
 - On failure, fall back to `scene` with a simple declarative scene
   authored from the request instead of retrying the same prompt.
-- The primitive HOME routine runs before the trajectory unless
+- The primitive HOME routine runs before the move sequence unless
   `skip_home=true`; `auto_home` homes after a successful draw.
 - This is a separate text-to-image service, not the robot's VLM. The VLM
   can understand images but cannot generate them.
@@ -112,7 +118,8 @@ Trace a PNG/JPEG/BMP/WebP file inside the allowed roots and draw it.
   - `outline`: ink boundary via marching squares — silhouettes/filled art;
   - `skeleton`: ink centreline via Zhang-Suen thinning — line art/logos;
   - `lineart`: difference-of-Gaussians edges then skeleton — photos/greyscale;
-  - `auto`: `skeleton` for preview PNGs carrying Robonix metadata, otherwise
+  - empty string: use the config `trace` value;
+  - `auto`: `skeleton` when PNG metadata orientation is `screen`, otherwise
     `outline`; `auto` never selects `lineart`.
 - `dry_run=true` plans and validates without moving the machine.
 - `orientation`: `auto` (default) honours preview metadata (screen upright,
@@ -124,8 +131,9 @@ Trace a PNG/JPEG/BMP/WebP file inside the allowed roots and draw it.
   explicit millimetres-per-pixel factor.
 - `flip_x`, `flip_y`, `invert`, `threshold`, `simplify_px`, `fill`,
   `margin_mm` adjust tracing. `workspace` can override the configured
-  rectangle and pen heights for this call.
-- The primitive HOME routine runs before the trajectory unless
+  x/y rectangle for this call; pen heights always come from
+  `config/plotter.yaml`.
+- The primitive HOME routine runs before the move sequence unless
   `skip_home=true`; `auto_home=true` runs it again after a successful draw.
 
 ### `list_images`
@@ -136,23 +144,24 @@ guessing file paths.
 
 ## Motion parameters and homing
 
-Speed, acceleration, deceleration, jerk, and the primitive's pen-height
-profile are not skill config and are never sent by this skill. To change
-them, call the primitive tools directly:
+The hdu_cass_plc primitive has no speed parameter (speed is a PLC-side
+constant), and pen heights come from `config/plotter.yaml`. The primitive's
+MCP tools are available directly to Pilot/LLM:
 
-- `plotter_set_params` — change the global profile (0 = keep current).
-- `plotter_home` — home the machine on request.
+- `move` — move to an ACS/MCS target (the primitive step used by this skill).
+- `home` — home the machine on request.
+- `get_state` — read measured position and status.
+- `power_on` / `power_off` — enable/disable the axis group.
 
-Because this skill never calls SET_PARAM, a profile selected by the user
-persists across every draw. `home_before_draw` (config, default true) homes
-before each trajectory; `skip_home=true` suppresses it when the planner
-already called `plotter_home`. `auto_home` (config or per-call) performs
-homing after a successful job. Neither changes the profile.
+`home_before_draw` (config, default true) homes before each draw;
+`skip_home=true` suppresses it when the planner already called `home`.
+`auto_home` (config or per-call) performs homing after a successful job.
 
 ## Coordinates
 
 - Units: millimetres; paper origin at the lower-left, +X right, +Y up.
-- Drawable area and pen heights are reported by the `geometry` contract on
-  activation; this skill hardcodes none of them.
+- Drawable area and pen heights are read from `config/plotter.yaml` on
+  activation; this skill hardcodes none of them. A request `workspace`
+  overrides only x/y for that call; pen heights never come from the request.
 - The skill validates every waypoint against the workspace before moving; an
   out-of-bounds plan returns `success=false` with no motion.

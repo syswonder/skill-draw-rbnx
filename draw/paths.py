@@ -12,12 +12,14 @@ The draw skill is deliberately boring about files:
 generated PNG can always be passed straight back to ``image``, even
 when the two directories differ.
 
-Relative directory names are resolved against ``ROBONIX_WORKSPACE`` when
-that variable is set (the executor's sandbox root), otherwise the
-deployment root (the repository directory that contains ``packages/``).
-The skill process itself runs with the package directory as its cwd, so
-using the deployment root keeps the default ``images/`` path stable and
-in the place users expect.
+Relative directory names are resolved against, in order:
+``ROBONIX_WORKSPACE`` when set; ``RBNX_INVOCATION_CWD`` (the deployment
+manifest directory in current rbnx); the deployment root found by walking
+up from the package root to a directory containing ``robonix_manifest*.yaml``;
+and finally the package root for a standalone checkout. The skill process
+runs with the package directory as its cwd; anchoring at the deployment
+root keeps the default ``images/`` path stable for both local ``path:``
+checkouts and ``rbnx-boot/cache/<repo>/`` url: checkouts.
 """
 from __future__ import annotations
 
@@ -37,14 +39,32 @@ class ImagePathError(ValueError):
     """An image path is missing, outside its root, or has a bad suffix."""
 
 
+def _package_root() -> Path:
+    # <skill>/draw/paths.py -> package root
+    return Path(__file__).resolve().parents[1]
+
+
+def _deploy_root(start: Path) -> Path | None:
+    for parent in (start.resolve(), *start.resolve().parents):
+        if any(parent.glob("robonix_manifest*.yaml")):
+            return parent
+    return None
+
+
 def _workspace_base() -> Path:
     raw = os.environ.get("ROBONIX_WORKSPACE", "").strip()
     if raw:
         return Path(raw).expanduser()
-    # rbnx launches start.sh with cwd = package directory. Anchor relative
-    # paths at the deployment root so "images" means <repo>/images, not
-    # <repo>/packages/skills/skill-draw-rbnx/images.
-    return Path(__file__).resolve().parents[4]
+    invocation = os.environ.get("RBNX_INVOCATION_CWD", "").strip()
+    if invocation:
+        path = Path(invocation).expanduser()
+        if path.is_dir():
+            return path
+    pkg_root = _package_root()
+    root = _deploy_root(pkg_root)
+    if root is not None:
+        return root
+    return pkg_root
 
 
 def _resolve_root(raw: str, *, default: str = "") -> Path:

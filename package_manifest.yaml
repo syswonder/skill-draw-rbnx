@@ -14,14 +14,13 @@ build: bash scripts/build.sh
 start: bash scripts/start.sh
 
 # Package-local contracts: this skill owns preview/draw/list.
-# Text writing moved to skill-write_text-rbnx (robonix/skill/text/*).
+# Text writing moved to skill-write_text-rbnx (robonix/skill/write_text/*).
+# The lifecycle Driver is the shared robonix/lifecycle/driver registered
+# automatically by the framework; it is not listed here.
 # The primitive contracts mirrored under capabilities/primitive/ are
 # consumed but NOT listed here — they exist only so rbnx codegen emits
 # the gRPC stubs this skill calls.
 capabilities:
-  - name: robonix/skill/draw/driver
-    path: capabilities/driver.v1.toml
-    transport: grpc
   - name: robonix/skill/draw/config
     path: capabilities/config.v1.toml
     transport: mcp

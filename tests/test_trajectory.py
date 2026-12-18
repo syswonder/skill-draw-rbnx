@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Regression tests for the SDK outline tracer fixes."""
+"""Regression tests for the vendored outline tracer."""
 
 from __future__ import annotations
 

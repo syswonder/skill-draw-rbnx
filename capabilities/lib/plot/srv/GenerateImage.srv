@@ -27,15 +27,18 @@
 #     ]
 #   }
 #
-# width_mm/height_mm default to the skill config and must fit the
-# workspace. Strokes are emitted first, then shapes, in list order. Each
-# stroke/shape may set width_mm (default from config) and closed. The
-# scene must contain at least one drawable stroke. Fills, colours, and
-# text are not supported.
+# width_mm/height_mm are optional and default to the effective workspace
+# size; when supplied they must fit the workspace. Strokes are emitted
+# first, then shapes, in list order. Strokes and polyline/path may set
+# width_mm (default from config) and closed; polygon, rect, circle and
+# ellipse are inherently closed, while line and arc are open. The scene
+# must contain at least one drawable stroke. Fills, colours, and text are
+# not supported.
 #
 # output_name is reduced to one sanitised filename inside output_dir and
-# forced to .png. An empty name generates a timestamped name. Existing
-# files are preserved unless overwrite=true.
+# forced to .png. An empty output_name selects the fixed preview slot
+# last_preview.png and always overwrites it; an explicit name preserves
+# existing files unless overwrite=true.
 #
 # The skill config's debug flag gates this tool. With debug=true the PNG
 # is rendered and written to output_dir, and image_path is set. With
@@ -43,11 +46,10 @@
 # scene or image to plot instead.
 #
 # pixel_to_mm <= 0, line_width_mm <= 0, and supersample <= 0 use the
-# skill config. pixel_to_mm is millimetres per pixel, matching the SDK
-# and the PNG metadata (0.25 = 4 px/mm). The PNG embeds Robonix
-# orientation/scale metadata so image can reproduce it upright and
-# at 1:1 scale, but scene is the preferred way to plot the same
-# scene.
+# skill config. pixel_to_mm is millimetres per pixel, matching the PNG
+# metadata (0.25 = 4 px/mm). The PNG embeds Robonix orientation/scale
+# metadata so image can reproduce it upright and at 1:1 scale, but scene
+# is the preferred way to plot the same scene.
 string  spec
 string  output_name
 bool    overwrite

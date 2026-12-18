@@ -44,7 +44,7 @@ class GenerateOptions:
     default_height_mm: float
     max_width_mm: float
     max_height_mm: float
-    #: Millimetres per pixel, matching the SDK and Robonix metadata.
+    #: Millimetres per pixel, matching Robonix PNG metadata.
     pixel_to_mm: float = 0.25
     line_width_mm: float = 0.5
     supersample: int = 2
@@ -314,7 +314,7 @@ def _require_pil():
         from PIL import Image, ImageDraw, PngImagePlugin
     except ImportError as exc:  # pragma: no cover - depends on environment
         raise GenerateError(
-            "render_preview needs Pillow; install with: pip install -r requirements.txt"
+            "render_preview needs Pillow; run bash scripts/build.sh (or install the package dependencies from pyproject.toml)"
         ) from exc
     return Image, ImageDraw, PngImagePlugin
 

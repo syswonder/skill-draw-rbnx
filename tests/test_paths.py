@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+import draw.paths as paths_module
 from draw.paths import ImagePathError, ImageStore
 
 
@@ -154,3 +155,36 @@ def test_default_image_dir_is_workspace_images(tmp_path, monkeypatch):
     store = ImageStore()
     assert store.image_dir == (workspace / "images").resolve()
     assert store.output_dir == store.image_dir
+
+
+def test_workspace_base_uses_deploy_root_for_url_cache_layout(tmp_path, monkeypatch):
+    deploy = tmp_path / "deploy"
+    deploy.mkdir()
+    (deploy / "robonix_manifest.yaml").write_text("manifestVersion: 1\n")
+    pkg = deploy / "rbnx-boot" / "cache" / "skill-draw-rbnx"
+    fake = pkg / "draw" / "paths.py"
+    fake.parent.mkdir(parents=True)
+    fake.write_text("")
+    monkeypatch.delenv("ROBONIX_WORKSPACE", raising=False)
+    monkeypatch.delenv("RBNX_INVOCATION_CWD", raising=False)
+    monkeypatch.setattr(paths_module, "__file__", str(fake))
+    assert paths_module._workspace_base() == deploy.resolve()
+
+
+def test_workspace_base_falls_back_to_package_root_standalone(tmp_path, monkeypatch):
+    pkg = tmp_path / "standalone-skill"
+    fake = pkg / "draw" / "paths.py"
+    fake.parent.mkdir(parents=True)
+    fake.write_text("")
+    monkeypatch.delenv("ROBONIX_WORKSPACE", raising=False)
+    monkeypatch.delenv("RBNX_INVOCATION_CWD", raising=False)
+    monkeypatch.setattr(paths_module, "__file__", str(fake))
+    assert paths_module._workspace_base() == pkg.resolve()
+
+
+def test_workspace_base_uses_rbnx_invocation_cwd(tmp_path, monkeypatch):
+    manifest_dir = tmp_path / "deployment"
+    manifest_dir.mkdir()
+    monkeypatch.delenv("ROBONIX_WORKSPACE", raising=False)
+    monkeypatch.setenv("RBNX_INVOCATION_CWD", str(manifest_dir))
+    assert paths_module._workspace_base() == manifest_dir.resolve()

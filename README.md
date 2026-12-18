@@ -3,24 +3,23 @@
 Robonix skill for declarative scene drawing, prompt-to-image drawing,
 debug previews, and traced image drawing. It owns
 `robonix/skill/draw/*` and turns JSON scenes, generated PNGs, or existing
-images into pen-up/down waypoints for the plotter primitive.
+images into pen-up/down waypoints for the hdu_cass_plc primitive.
 
-The skill never talks TCP or PLC. It resolves the plotter primitive through
-Atlas.
+The skill never talks TCP or PLC. It resolves the hdu_cass_plc primitive
+through Atlas.
 
 ## Capability surface
 
 | Contract | Mode | Transport | Source / handler |
 | --- | --- | --- | --- |
-| `robonix/skill/draw/driver` | rpc | gRPC | `Driver(CMD_INIT, config_json)` — lifecycle gate |
-| `robonix/skill/draw/config` | rpc + MCP | MCP | `config() → debug, imagegen_enabled, imagegen_ready, output_dir, preview_name, home_before_draw`; read-only |
-| `robonix/skill/draw/scene` | rpc + MCP | MCP | `scene(spec, offset_x, offset_y, dry_run, auto_home, skip_home, skip_preview, workspace)` |
-| `robonix/skill/draw/prompt` | rpc + MCP | MCP | `prompt(prompt, output_name, overwrite, trace, size, flip, dry_run, auto_home, skip_home, workspace)` |
-| `robonix/skill/draw/render_preview` | rpc + MCP | MCP | `render_preview(spec, output_name, overwrite, pixel_to_mm, line_width_mm, supersample)` |
-| `robonix/skill/draw/image` | rpc + MCP | MCP | `draw_image(image_path, orientation, trace, scale, offsets, thresholds, dry_run, auto_home, skip_home, workspace)` |
-| `robonix/skill/draw/list_images` | rpc + MCP | MCP | `list_images(filter)` |
+| `robonix/skill/draw/config` | rpc | MCP | `config() → debug, imagegen_enabled, imagegen_ready, image_dir, output_dir, preview_name, home_before_draw`; read-only |
+| `robonix/skill/draw/scene` | rpc | MCP | `scene(spec, offset_x, offset_y, dry_run, auto_home, skip_home, skip_preview, workspace)` |
+| `robonix/skill/draw/prompt` | rpc | MCP | `prompt(prompt, output_name, overwrite, trace, size, flip, dry_run, auto_home, skip_home, workspace)` |
+| `robonix/skill/draw/render_preview` | rpc | MCP | `render_preview(spec, output_name, overwrite, pixel_to_mm, line_width_mm, supersample)` |
+| `robonix/skill/draw/image` | rpc | MCP | `image(image_path, orientation, trace, scale, offset_x, offset_y, threshold, invert, flip_x, flip_y, simplify_px, fill, margin_mm, dry_run, auto_home, skip_home, workspace)` |
+| `robonix/skill/draw/list_images` | rpc | MCP | `list_images(filter)` |
 
-Every trajectory tool validates the complete plan before moving.
+Every motion tool validates the complete plan before moving.
 Out-of-workspace points, an empty plan, or more than `max_points` waypoints
 return `success=false` with no motion. `dry_run=true` returns counts and
 bounds without moving.
@@ -35,17 +34,17 @@ switches that the planner cannot otherwise see:
 | `debug` | `render_preview` is enabled, and a non-dry-run `scene` writes `output_dir/last_preview.png` before moving |
 | `imagegen_enabled` | `prompt` is enabled in config |
 | `imagegen_ready` | `prompt` is enabled **and** has a base URL and model |
-| `home_before_draw` | draw tools run the primitive HOME routine before the trajectory |
+| `home_before_draw` | draw tools run the primitive HOME routine before the move sequence |
 | `preview_name` | fixed preview filename (`last_preview.png`) |
 
 Routing:
 
 | Request | Path |
 | --- | --- |
-| Structured/geometric (shapes, coordinates, JSON) | `plotter_home` → `render_preview` (only if `debug=true`) → `scene` |
-| Free-form/illustrative and `imagegen_ready=true` | `plotter_home` → `prompt`; on failure, author a simple declarative scene and continue with `scene` |
+| Structured/geometric (shapes, coordinates, JSON) | `home` → `render_preview` (only if `debug=true`) → `scene` |
+| Free-form/illustrative and `imagegen_ready=true` | `home` → `prompt`; on failure, author a simple declarative scene and continue with `scene` |
 
-Pass `skip_home=true` after `plotter_home` and `skip_preview=true` after
+Pass `skip_home=true` after `home` and `skip_preview=true` after
 `render_preview`. The skill still enforces home/preview when the flags are
 missing, so the plan remains advisory rather than a hard requirement.
 Preview failures are warnings and never block drawing.
@@ -54,9 +53,10 @@ Preview failures are warnings and never block drawing.
 
 The primary tool for structured drawings. The scene is never rasterised for
 plotting and is never contour-traced: every stroke/shape becomes exactly one
-pen-down polyline, so a line is drawn once and circles/arcs keep their
-analytic geometry. `width_mm` is ignored for plotting because the pen tip
-defines the line width.
+pen-down polyline, so a line is drawn once instead of as two parallel outline
+sides. Shapes are sampled polylines: circles use 128 points and arcs roughly
+5-degree steps (up to 256 segments). `width_mm` is ignored for plotting
+because the pen tip defines the line width.
 
 ```json
 {
@@ -81,12 +81,17 @@ defines the line width.
 
 - Canvas coordinates are millimetres; origin at the lower-left, +X right,
   +Y up. `offset_x` / `offset_y` translate the canvas inside the workspace.
-- `strokes` are drawn first, then `shapes`, in list order; each may set
-  `closed`.
+- `strokes` are drawn first, then `shapes`, in list order. Strokes and
+  `polyline`/`path` may set `width_mm` and `closed`; `polygon`, `rect`,
+  `circle`, `ellipse` are inherently closed, while `line` and `arc` are open.
 - Only line art: no fills, colours, gradients, or text.
-- `width_mm` / `height_mm` default to the config and must fit the workspace.
+- `width_mm` / `height_mm` are optional and default to the effective
+  workspace size; when supplied they must fit the workspace.
+- `workspace` overrides only the drawable x/y rectangle; an all-zero or
+  invalid x/y rectangle falls back to config, and pen heights always come from
+  `config/plotter.yaml`.
 - `dry_run=true` never homes and never writes a preview.
-- Unless `skip_home=true`, HOME runs before the trajectory;
+- Unless `skip_home=true`, HOME runs before the move sequence;
   `home_before_draw: false` disables it globally. `auto_home` homes again
   after a successful draw.
 - With `debug=true`, a non-dry-run draw also renders the same scene to
@@ -130,15 +135,16 @@ prompt
   `success=false` without any network request. Check `imagegen_ready` first.
 - Every successful generation writes the PNG into `output_dir` **before**
   tracing. If tracing or drawing later fails, the file remains.
-- `trace` defaults to `lineart`; `skeleton` and `outline` can be requested.
+- `trace` defaults to `lineart`; `skeleton`, `outline`, and `auto` can be
+  requested.
 - Generated PNGs are tagged screen-upright and drawn that way by default;
   `flip=true` selects the raw paper-raster direction (vertically mirrored).
 - `dry_run=true` still generates the PNG and plans waypoints, but does not
   move the machine.
 - On failure, fall back to `scene` with a simple scene authored from the
   request; do not retry the same prompt.
-- HOME runs before the trajectory unless `skip_home=true`; `auto_home` homes
-  after a successful draw.
+- HOME runs before the move sequence unless `skip_home=true`; `auto_home`
+  homes after a successful draw.
 - `imagegen_prompt_suffix` appends style words to every prompt, for example
   `"high contrast, clean white background, black line art, no text"`.
 
@@ -156,7 +162,7 @@ image
   → trace according to `trace`
   → fit_to_paper (aspect-preserving) or explicit scale + offset
   → absolute (x, y, z) waypoints
-  → plan validation → trajectory
+  → plan validation → point-by-point MCS move
 ```
 
 | `trace` | Algorithm | Best for |
@@ -164,7 +170,8 @@ image
 | `outline` | Marching squares on the ink boundary, then Douglas-Peucker | silhouettes and filled shapes; line art becomes two parallel sides |
 | `skeleton` | Zhang-Suen thinning to the ink centreline, then Douglas-Peucker | line art, logos, handwriting; one pen stroke per line |
 | `lineart` | Difference-of-Gaussians edges with a hysteresis threshold, then thinning | photos and grey artwork; produces line art instead of filled blobs |
-| `""` / `auto` | `skeleton` for PNGs with Robonix metadata, otherwise `outline` | backward-compatible default; never auto-selects `lineart` |
+| `""` | use `config.trace` | configured default |
+| `auto` | `skeleton` when PNG metadata orientation is `screen`, otherwise `outline` | never auto-selects `lineart` |
 
 `lineart` sensitivity is controlled by `trace_lineart_sigma` and
 `trace_lineart_detail` (strong threshold = mean + detail × standard
@@ -173,7 +180,7 @@ deviation; lower keeps more edges). `trace_spur_px` removes short spurs,
 joins nearby endpoints into one stroke. If output is dashed, raise
 `trace_bridge_px` (3 → 6) or lower `trace_lineart_detail`.
 
-Unless `skip_home=true`, HOME runs before the trajectory. `auto_home` homes
+Unless `skip_home=true`, HOME runs before the move sequence. `auto_home` homes
 after a successful draw. `dry_run=true` validates and plans without moving.
 
 Prefer `scene` for scenes. `render_preview → image` still pays for
@@ -193,12 +200,14 @@ writes files.
 
 ## File roots and path policy
 
-- `image_dir` defaults to `images/` under the deployment root;
+- `image_dir` defaults to `images/` under the resolved base directory;
   `output_dir` defaults to the same directory.
 - Both are read roots. `output_dir` is the only write root: previews and
   generated images are written there.
-- Relative paths resolve against `ROBONIX_WORKSPACE` when set, otherwise the
-  deployment root (the directory containing `packages/`).
+- Relative paths resolve against `ROBONIX_WORKSPACE` when set, then
+  `RBNX_INVOCATION_CWD` (the deployment manifest directory), then the
+  deployment root found by walking up to `robonix_manifest*.yaml`, and finally
+  the package root for a standalone checkout.
 - Absolute paths are accepted only when they resolve inside a read root.
   `..`, symlink escapes, unknown suffixes, and missing files are rejected.
 - `list_images` lists direct children only.
@@ -241,13 +250,13 @@ Preview PNG `tEXt` metadata:
 
 ## Boot ordering
 
-This skill must come **after** `primitive-hdu-cartesian-plotter-rbnx` in the deployment
-manifest. Activation resolves `robonix/primitive/plotter/{trajectory,home}`;
+This skill must come **after** the hdu_cass_plc primitive
+(`primitive-hdu-cass-plc-rbnx`) in the deployment manifest. Activation resolves `robonix/primitive/hdu_cass_plc/{move,home}`;
 if they are missing it returns `Deferred` and retries on the next MCP call.
 
 ## Driver-init lifecycle
 
-`scripts/start.sh` execs `python3 -m draw.main`.
+`scripts/start.sh` execs the package-local `.venv/bin/python -u -m draw.main`.
 
 1. `CMD_INIT`: parse and validate config, image roots, and preview settings;
    no primitive connection.
@@ -259,8 +268,9 @@ if they are missing it returns `Deferred` and retries on the next MCP call.
 ```text
 skill-draw-rbnx/
 ├── package_manifest.yaml
+├── pyproject.toml                      # package-local .venv dependencies
+├── config/plotter.example.yaml         # deployment geometry template
 ├── capabilities/
-│   ├── driver.v1.toml
 │   ├── config.v1.toml
 │   ├── render_preview.v1.toml
 │   ├── scene.v1.toml
@@ -268,7 +278,8 @@ skill-draw-rbnx/
 │   ├── image.v1.toml
 │   ├── list_images.v1.toml
 │   ├── lib/plot/{srv,msg}/...          # Config, Draw*, GenerateImage, ListImages, Workspace
-│   └── primitive/plotter/...           # mirrored, consume-only contracts
+│   ├── lib/hdu_cass_plc/srv/...        # mirrored primitive IDL (consume-only)
+│   └── primitive/hdu_cass_plc/...      # mirrored, consume-only contracts
 ├── draw/
 │   ├── main.py                         # MCP tools + lifecycle
 │   ├── scene.py                        # declarative scene → waypoints
@@ -280,38 +291,39 @@ skill-draw-rbnx/
 │   ├── paths.py                        # image roots and preview naming
 │   ├── plan.py                         # workspace validation and bounds
 │   ├── primitive_client.py             # Atlas discovery + gRPC calls
-│   └── geometry/                       # vendored image + trajectory (image, trajectory)
+│   └── geometry/                       # vendored image + trajectory + plotter.yaml reader
 ├── scripts/{build,start}.sh
-├── tests/                              # pure-unit tests, no runtime needed
-├── config.spec
-└── CAPABILITY.md
+├── tests/                              # unit tests; no running stack/PLC needed
+├── CAPABILITY.md / config.spec / README.md / LICENSE / .gitignore
 ```
 
-The mirrored `capabilities/primitive/plotter/*` files exist only so
+The mirrored `capabilities/primitive/hdu_cass_plc/*` files exist only so
 `rbnx codegen --mcp` emits the stubs this skill calls. They are **not**
 listed in `package_manifest.yaml`, so Atlas does not treat the skill as a
 provider.
 
 ## Config
 
-Deployment config lives in the `draw` skill `config` block of
-[`robonix_manifest.yaml`](../../../robonix_manifest.yaml). Full defaults and
-constraints are in [`config.spec`](config.spec).
+Deployment config lives in the `draw` skill `config` block of the robot
+deployment manifest (robot-hdu-cartesian). Full defaults and constraints are in
+[`config.spec`](config.spec). Copy `config/plotter.example.yaml` to the
+deployment repository's `config/plotter.yaml` (or a package-local
+`config/plotter.yaml` for standalone development).
 
 ```yaml
 # Drawable area and pen heights are NOT configured here. They are read
-# from the primitive's `geometry` contract on activation, so this skill
-# carries no machine-specific numbers and works on any sized rig.
+# on activation from config/plotter.yaml in the deployment repository
+# (template: config/plotter.example.yaml).
 image_dir: images          # read root (deployment-root relative)
 output_dir: ""             # empty -> same as image_dir; the only write root
-debug: fasle                # checked-in deployment value; config.spec default false
-home_before_draw: true     # HOME before a trajectory
-auto_home: true            # HOME after a successful draw
+debug: false               # example; config.spec default false (deployment manifest uses false)
+home_before_draw: true     # example value; config.spec default true
+auto_home: true            # example value; config.spec default false
 imagegen_enabled: false
 imagegen_base_url: ""      # OpenAI-compatible, e.g. http://127.0.0.1:8000/v1
 imagegen_model: ""
 imagegen_api_key: ""       # or IMAGE_GEN_API_KEY / OPENAI_API_KEY
-imagegen_size: "1024x768"
+imagegen_size: "1024x768"  # example value; config.spec default 1024x1024
 imagegen_timeout_s: 120.0
 imagegen_prompt_suffix: ""
 trace: auto                # auto / outline / skeleton / lineart
@@ -330,38 +342,47 @@ max_points: 50000
 ```
 
 Per-call MCP fields override the config; `0` / negative sentinels are
-documented in each `.srv`. Speed, acceleration, deceleration, and jerk remain
-global primitive parameters (`plotter_set_params`) and are never modified by
-this skill.
+documented in each `.srv`. The hdu_cass_plc primitive has no speed parameter
+(speed is a PLC-side constant), and this skill never sends motion parameters.
+A supplied `workspace` overrides only the drawable x/y rectangle; pen heights
+always come from `config/plotter.yaml`. An optional `workspace:` mapping in
+config is only a fallback when `plotter.yaml` cannot be loaded (`x_min`,
+`x_max`, `y_min`, `y_max`, `z_up`, `z_down`).
 
 ## Build / run standalone
 
-The deployment shares one uv environment at the repository root; this package
-does not carry its own `requirements.txt`.
+This repository is self-contained: `pyproject.toml` declares its dependencies
+(`numpy`, `Pillow`, `grpcio`, `protobuf`, `mcp`, `fastmcp`, `pyyaml`) and
+`scripts/build.sh` creates/uses a package-local `.venv`, installs the package
+plus `[dev]` and `$(rbnx path robonix-api)`, and runs `rbnx codegen`.
+`scripts/start.sh` runs the skill with that `.venv`.
 
 ```bash
-bash scripts/build.sh                        # uv sync + rbnx codegen
-uv run --project ../../.. pytest tests -q
+bash scripts/build.sh
+.venv/bin/python -m pytest tests -q
+rbnx build -p .                             # validate + build through rbnx
 ```
 
-`rbnx boot` launches the skill from the manifest. To run it manually:
+`rbnx boot` launches the skill from a deployment manifest. To run it manually:
 
 ```bash
 ROBONIX_ATLAS=127.0.0.1:50051 bash scripts/start.sh
 ```
 
-Tests cover path policy, scene validation, preview naming, PNG metadata,
-orientation/scale mapping, direct-scene waypoints, skeleton/lineart tracing,
-the image-generation client, and trajectory validation. They need neither the
-Robonix runtime nor a PLC. End-to-end checks need the primitive, a real PLC,
-and — for `prompt` — a reachable image service.
+Tests cover path policy, standalone/deployment-root path resolution, scene
+validation, preview naming, PNG metadata, orientation/scale mapping,
+direct-scene waypoints, skeleton/lineart tracing, the image-generation client,
+workspace merging, and waypoint validation. They need Python packages
+`grpcio`, `grpcio-tools`, and `robonix_api` (installed by `scripts/build.sh`)
+but no running Robonix stack and no PLC. End-to-end checks need the primitive,
+a real PLC, and — for `prompt` — a reachable image service.
 
 ## Verification
 
 ```bash
 rbnx caps | grep skill/draw
 # Expected: draw provider with
-#   robonix/skill/draw/{driver,config,scene,prompt,
+#   robonix/skill/draw/{config,scene,prompt,
 #                       render_preview,image,list_images}
 ```
 
@@ -391,4 +412,4 @@ Suggested checks, in order:
 
 ## License
 
-MIT. See [LICENSE](../../../LICENSE).
+MIT. See [LICENSE](LICENSE).

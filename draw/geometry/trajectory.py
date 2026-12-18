@@ -1,21 +1,20 @@
 """二值图 -> XYZ 绘图路径点（waypoints）。
 
 路径点格式：``[(x_mm, y_mm, z_mm), ...]``，z 值直接编码笔状态：
-``z_down`` 落笔、``z_up`` 抬笔。PLC 无需区分提笔/落笔，逐点执行
-``MC_MoveLinearAbsolute`` 即可。
+``z_down`` 落笔、``z_up`` 抬笔。点由 skill 以逐点 MCS ``move`` 发给
+hdu_cass_plc 原语（原语协议内部按 int32 ×1000 编码坐标）。
 
 策略：marching-squares 提取墨迹**边界轮廓**，Douglas-Peucker 抽稀后按最近邻顺序落笔。
 （原 raster 逐行扫描方案已移除：线稿会被切成大量短游程，抬落笔次数过多、极慢。）
 
 单位约定（与整机一致）：
     - 轨迹坐标全部是**毫米**，原点在纸面左下角，+X 向右、+Y 向上；
-    - z 直接编码笔状态：z_down（落笔）、z_up（抬笔），由调用方从
-      plotter primitive 传入；
-    - 上机对接 Robonix 时，标准机械臂契约用**米**，换算在
-      primitive 边界做（x_mm / 1000.0），本模块内部始终是毫米。
+    - z 直接编码笔状态：z_down（落笔）、z_up（抬笔），高度由调用方从
+      ``config/plotter.yaml`` 传入；
+    - 本模块内部始终是毫米，不做米/毫米换算。
 
 轮廓 = 墨迹的外边界，所以画一条有宽度的线会得到"两侧两条线"（描边效果）；
-要单线笔画请用 text 模块（Hershey / 汉字中线）。
+要单线文本请使用单独的 ``skill-write_text-rbnx``。
 """
 
 from __future__ import annotations
@@ -32,13 +31,8 @@ class PlotConfig:
     pixel_to_mm: float = 0.1          # 1 像素对应的世界坐标距离 (mm)
     offset_x: float = 0.0             # 世界坐标原点偏移 (mm)
     offset_y: float = 0.0
-    z_up: float = 0.0                # 抬笔高度 (mm)：由调用方从 primitive 传入
+    z_up: float = 0.0                # 抬笔高度 (mm)：由调用方从 config/plotter.yaml 传入
     z_down: float = 0.0              # 落笔高度 (mm)：压在纸上
-    vel: float = 20.0                 # 落笔运动速度
-    travel_vel: float = 40.0          # 抬笔移动速度
-    acc: float = 300.0
-    dec: float = 300.0
-    jerk: float = 3000.0
     flip_x: bool = False
     flip_y: bool = False              # 图像 row 默认映射到 +y
     # 轮廓抽稀容差（像素）：Douglas-Peucker，0 = 不抽稀
